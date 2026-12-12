@@ -31,7 +31,21 @@ def check(host, archive):
             )
             config["custom_tabs"] = []
             config["plugin_repositories"] = []
-            harness.init_ok(config)
+            from unittest.mock import Mock, patch
+
+            import ok as host_api
+
+            original_ok = host_api.OK
+            # The stock image harness drops all built-ins. Keep exactly the real
+            # DailyRoutineTask ahead of plugin import, without starting LauncherTask.
+            daily_specs = [row for row in config["onetime_tasks"] if row[1] == "DailyRoutineTask"]
+            assert len(daily_specs) == 1
+
+            def runtime(settings):
+                return original_ok({**settings, "onetime_tasks": daily_specs})
+
+            with patch.object(host_api, "OK", runtime):
+                harness.init_ok(config)
             try:
                 from ok import og
 
@@ -40,6 +54,11 @@ def check(host, archive):
                 assert not entry["errors"], entry["errors"]
                 (task,) = entry["tasks"]
                 assert task in harness.ok.task_executor.onetime_tasks
+                assert task.support_schedule_task and task._daily
+                routine = task._daily.routine
+                key = "nte_police_patrol"
+                assert routine.task_for_id(key) is task
+                assert routine.normalize_items()[-1] == {"id": key, "enabled": False}
                 assert task.config["取车失败重试次数"] == 0
                 assert task.config["罚款总上限（方斯）"] == 0
                 assert len(task.config_type["编队"]["options"]) == 8
@@ -49,8 +68,6 @@ def check(host, archive):
                 mod = import_module(".patrol.run", type(task).__module__.rsplit(".", 1)[0])
                 mod.detector.warm_up()
                 assert len(mod.build_demo_route()) == 17
-                from unittest.mock import Mock, patch
-
                 import cv2
                 import numpy as np
                 from ok import DoNothingInteraction
@@ -66,9 +83,8 @@ def check(host, archive):
                     (255, 255, 255),
                     3,
                 )
-                # Run the task once ourselves, outside the executor polling loop.
-                task.executor.onetime_tasks.remove(task)
-                assert task.config["运行到"] == mod.PREFLIGHT
+                assert task.config["运行到"] == mod.FULL
+                assert routine.daily_task_config(key, task)["运行到"] == mod.FULL
                 task.scene.set_game_capture_ready(True)
                 task.executor.interaction.move_mouse_relative = Mock(
                     side_effect=AssertionError("unexpected movement")
@@ -79,11 +95,54 @@ def check(host, archive):
                 task.is_foreground = lambda: True
                 task.sleep = lambda t: None
                 with patch.dict(os.environ, {"LOCALAPPDATA": tmp}):
-                    task._enabled = True
-                    task.run()
-                    task._enabled = False
+                    # Run each task outside the executor polling loop, without keyboard access.
+                    task.executor.onetime_tasks.remove(task)
+                    task.config["运行到"] = mod.PREFLIGHT
+                    try:
+                        task._enabled = True
+                        task.run()
+                    finally:
+                        task._enabled = False
+                        task.executor.onetime_tasks.append(task)
+                    assert "自检通过" in task.info["本轮结果"], task.info
+                    task.config["运行到"] = mod.FULL
+                    routine.set_item_enabled(key, True)
+                    reordered = routine.normalize_items()
+                    reordered.insert(0, reordered.pop())
+                    routine.set_items(reordered)
+                    daily_config = routine.daily_task_config(key, task)
+                    daily_config["运行到"] = mod.PREFLIGHT
+                    daily_config["编队"] = "第 3 队"
+                    assert task.config["运行到"] == mod.FULL
+                    task.executor.onetime_tasks.remove(routine)
+                    routine.ensure_main = Mock()
+                    try:
+                        routine._enabled = True
+                        routine._run_routine_task(key, task)
+                    finally:
+                        routine._enabled = False
+                        task.executor.onetime_tasks.append(routine)
+                    assert routine.task_status[key].name == "SUCCESS"
+                    assert task.config["运行到"] == mod.FULL
                 assert "自检通过" in task.info["本轮结果"], task.info
-                assert len(list(Path(tmp).rglob("report.json"))) == 1
+                assert len(list(Path(tmp).rglob("report.json"))) == 2
+                if os.environ.get("PATROL_TEST_EDGE") == "1":
+                    import asyncio
+
+                    from cloud_check import check_cloud
+
+                    with patch.dict(os.environ, {"LOCALAPPDATA": tmp}):
+                        asyncio.run(check_cloud(task))
+                # The host normalizes built-in rows before plugin import on every start.
+                task.on_destroy()
+                assert key not in routine.entries_by_id()
+                routine.on_create()
+                task.on_create()
+                assert routine.normalize_items()[0] == {"id": key, "enabled": True}
+                assert routine.daily_task_config(key, task)["运行到"] == mod.PREFLIGHT
+                assert routine.daily_task_config(key, task)["编队"] == "第 3 队"
+                assert routine.task_for_id(key) is task
+                print("DAILY PASS", "default full, initially disabled, order, settings, execution, reload")
                 print("HOST PASS", task.name, manifest["version"], len(task.default_config), "options")
             finally:
                 harness.destroy_ok()

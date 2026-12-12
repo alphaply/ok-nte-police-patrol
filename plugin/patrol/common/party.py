@@ -251,14 +251,49 @@ async def enable_selected(game, state):
     raise TaskError("party_activation_unconfirmed", f"未确认第 {state.slot} 队已启用")
 
 
+def party_close_point(frame):
+    """Match both the party footer and the light X in the upper-right circle."""
+    import cv2
+    import numpy as np
+
+    if panel_state(frame) is None:
+        return None
+    patch = frame.pixels[49:78, 1819:1848]
+    if patch.shape[:2] != (29, 29):
+        return None
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    if (
+        120 <= np.count_nonzero(gray > 150) <= 360
+        and min(np.diag(gray)[4:-4].mean(), np.diag(gray[::-1])[4:-4].mean()) > 140
+    ):
+        return (1833 / 1920, 63 / 1080)
+    return None
+
+
 async def close_party(game):
-    await game.press("Escape", settle=0.15)
-    try:
-        await game.wait_map(timeout=4)
-    except TaskError as error:
-        if error.code != "map_not_ready":
-            raise
-        await game.ensure_map()
+    # A key issued during the opening animation can be dropped. Never send
+    # a second dismiss action unless a fresh frame still shows the party.
+    for attempt in range(3):
+        frame = await game.frame(fresh=True)
+        if await game.map_ready():
+            return
+        if panel_state(frame) is None:
+            if await game.find("环期赏令", (0.7, 0.2, 0.28, 0.5), score=0.87):
+                await game.press("Escape", settle=0.55)
+            else:
+                await asyncio.sleep(0.45)
+            continue
+        point = party_close_point(frame)
+        if point and attempt != 1:
+            game.ctx.log("已确认编队页，点击右上角关闭")
+            await game.tap(*point, settle=0.7)
+        else:
+            game.ctx.log("编队页仍可见，按 Esc 退出")
+            await game.press("Escape", settle=0.8)
+    frame = await game.frame(fresh=True)
+    if panel_state(frame) is not None:
+        raise TaskError("party_close_failed", "已核对编队，但关闭按钮和 Esc 均未能退出编队页")
+    await game.wait_map(timeout=7)
 
 
 async def prepare_combat_party(game, slot, *, member_slot=None):

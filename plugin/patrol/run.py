@@ -15,7 +15,7 @@ from .options import BOARD, CHECK, FULL, GATE, PREFLIGHT, ROAD
 
 async def verify_machine(game):
     run = game.ctx
-    run.stage("检查本机模型和游戏画面")
+    run.stage("检查模型、游戏画面和输入通道")
     await asyncio.to_thread(detector.warm_up)
     frame = await game.frame(fresh=True)
     if frame.pixels[::12, ::12].std() < 3:

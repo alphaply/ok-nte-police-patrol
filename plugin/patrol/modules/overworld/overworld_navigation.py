@@ -135,27 +135,68 @@ def camp_map_marker(pixels):
         return selected[0] + 85, selected[1] + 72
 
 
+def map_motion(before, after):
+    """Compare roads and large map details, excluding the fixed map controls."""
+
+    def roads(image):
+        area = cv2.cvtColor(image[144:922, 220:1700], cv2.COLOR_BGR2GRAY)
+        return cv2.resize(np.minimum(area, 84), (370, 195), interpolation=cv2.INTER_AREA)
+
+    return float(np.mean(cv2.absdiff(roads(before), roads(after)) > 12))
+
+
 async def find_north(game, *, booth):
+    name = "南侧电话亭" if booth else "废弃演训场"
+    kind = "phone" if booth else "camp"
     await game.tap(0.05, 0.670 if booth else 0.526)
+    before = None
+    unchanged = 0
+    history = []
     for attempt in range(6):
-        pixels = reference(await game.frame(fresh=True))
+        frame = await game.frame(fresh=True)
+        pixels = reference(frame)
+        if not map_zoom_controls(pixels):
+            if await cancel_pin_editor(game):
+                before = None
+                continue
+            if not await game.find("都市闲趣", MAP_LABEL, contains=True):
+                raise TaskError("map_closed", f"查找{name}时未确认大地图，已停止拖动")
         hit = north_booth(pixels) if booth else camp_map_marker(pixels)
         if not booth and hit is None:
             terrain = locate(pixels, "mid_terrain", (65, 52, 1860, 1012), minimum=0.87)
             if terrain:
                 hit = terrain[0] + 55, terrain[1] + 109
         if hit and 103 < hit[0] < 1820 and 75 < hit[1] < 985:
-            kind = "phone" if booth else "camp"
             icon = landmark_icon(pixels, hit, kind)
             if icon:
                 await asyncio.sleep(0.15)
                 fresh = reference(await game.frame(fresh=True))
                 confirmed = landmark_icon(fresh, hit, kind)
                 if confirmed and np.linalg.norm(np.subtract(icon, confirmed)) <= 2:
+                    game.ctx.log(f"已在两帧地图核对{name}图标 {confirmed}")
+                    await game.capture_evidence(f"{kind}_located", fresh=False)
                     return confirmed
+        if before is not None:
+            change = map_motion(before, pixels)
+            history.append(round(change, 4))
+            unchanged = unchanged + 1 if change < 0.012 else 0
+            game.ctx.log(f"查找{name}，第 {attempt} 次拖图后地图变化 {change:.1%}")
+            if unchanged >= 2:
+                await game.capture_evidence(f"{kind}_pan_stalled", frame=frame)
+                raise TaskError(
+                    "map_pan_stalled",
+                    f"查找{name}时连续两次拖图未见位移，请确认地图可拖动，或手动传送后选择已在电话亭",
+                    details={"change": history},
+                )
         if attempt < 5:
-            await game.drag((0.18, 0.18), (0.80, 0.84), settle=0.55)
-    raise TaskError("overworld_map_location", "未在演训场路网中定位到指定地点")
+            if before is None:
+                await game.capture_evidence(f"{kind}_pan_start", frame=frame)
+            before = pixels
+            start, end = ((0.31, 0.24), (0.73, 0.81)) if unchanged else ((0.18, 0.18), (0.80, 0.84))
+            await game.drag(start, end, settle=0.55)
+    raise TaskError(
+        "overworld_map_location", f"拖图后仍未同时确认演训场路网和{name}图标", details={"change": history}
+    )
 
 
 def phone_state(words, can_teleport):
@@ -199,7 +240,11 @@ async def phone_gate(game, *, teleport=True, depart_if_here=False, map_open=Fals
         if error.code not in {"overworld_map_location", "game_page_not_recognized"}:
             raise
         await game.capture_evidence("overworld_phone_unknown", required=True)
-        raise TaskError("overworld_phone_unknown", "电话亭状态未确认", details=error.details) from error
+        if error.code == "overworld_map_location":
+            raise
+        raise TaskError(
+            "overworld_phone_unknown", "已找到南侧电话亭图标，未能确认电话亭详情面板", details=error.details
+        ) from error
     frame = await game.frame(fresh=True)
     button = await game.find("传送", BUTTON, score=0.85)
     bright = False
@@ -242,8 +287,12 @@ async def clear_quest(game):
     await game.press("j", settle=1.2)
     if not await game.find("全部", title, fresh=True):
         if await game.map_ready():
-            await alt_click(game, 0.022, 0.184)
-        await game.wait_text("全部", title, timeout=7)
+            game.ctx.log("仍在大世界，重试打开任务页")
+            await game.press("j", settle=1.15)
+        if not await game.find("全部", title, fresh=True):
+            if await game.map_ready():
+                await alt_click(game, 0.022, 0.184)
+            await game.wait_text("全部", title, timeout=7)
     region = (0.75, 0.86, 0.205, 0.12)
     pixels = reference(await game.frame(fresh=True))
     marker = tracked_quest_row(pixels[180:930, 734:819])

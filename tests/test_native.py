@@ -11,7 +11,7 @@ import pytest
 from plugin.patrol import native, run
 from plugin.patrol.errors import Stopped, TaskError
 from plugin.patrol.modules.overworld_v2 import detention
-from plugin.patrol.options import DIRECT, HERE, PREFLIGHT, SEARCH, Options
+from plugin.patrol.options import DIRECT, FULL, HERE, SEARCH, Options
 from plugin.patrol.report import Run
 
 
@@ -32,9 +32,9 @@ def game_stub(tmp_path, **config):
     return game, channel
 
 
-def test_first_run_requires_no_game_input_or_spending():
+def test_first_run_is_full_without_automatic_spending():
     opt = Options.parse({})
-    assert opt.mode == PREFLIGHT
+    assert opt.mode == FULL
     assert (opt.budget, opt.max_pickup_retries) == (0, 0)
     assert (opt.team_slot, opt.member_slot, opt.has_canhong) == (None, 1, True)
     opt = Options.parse(

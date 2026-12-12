@@ -21,7 +21,7 @@ DIRECT = "直接取车"
 SLOTS = [f"{n} 号位" for n in range(1, 5)]
 
 CHOICES = {
-    "运行到": [PREFLIGHT, CHECK, ROAD, BOARD, GATE, FULL],
+    "运行到": [FULL, PREFLIGHT, CHECK, ROAD, BOARD, GATE],
     "起点": [AUTO, HERE],
     "编队": [CURRENT, SEARCH, *PRESETS],
     "取车方式": [STEALTH, DIRECT],
@@ -39,7 +39,7 @@ DEFAULTS = {
     "镜头每度移动量": 7.0,
 }
 DESCRIPTIONS = {
-    "运行到": "每次启动只跑一轮。建议先自检，再核对电话亭和编队。取车或到门口后结束时会消星。",
+    "运行到": "默认完整巡场并消星，每次一轮。一次性任务和日常任务分别保存设置，排查时可以选分段运行。",
     "起点": "默认在大世界打开地图并传送。手动起点须站在刚传送到南侧电话亭的位置，别移动。",
     "编队": "可用当前队伍、自动找残虹或切换至第 1–6 队。结束后保留选中的编队。",
     "取车方式": "残虹隐身会在确认一星后使用 G。其他角色请选择直接取车。",

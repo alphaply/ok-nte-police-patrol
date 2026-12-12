@@ -1,4 +1,4 @@
-"""Windows OK-NTE adapter. No separate browser, account session or input hooks."""
+"""Use the game window or the existing OK-NTE cloud session."""
 
 import asyncio
 import re
@@ -28,10 +28,14 @@ from .options import AUTO
 class NativeInput:
     """Track only keys we pressed. Key-up must still work after executor cancellation."""
 
-    def __init__(self, task):
+    def __init__(self, task, *, owner=None, cloud=None):
         self.task = task
+        self.owner = owner if owner is not None else task
+        self.cloud = cloud
         self.executor = task.executor
         self.channel = task.executor.interaction
+        self.keyboard = cloud if cloud is not None else self.channel
+        self.dragging = False
         self.keys = set()
         self.lock = threading.RLock()
         self.reason = None
@@ -44,8 +48,13 @@ class NativeInput:
             return set(self.keys)
 
     def _stop_reason(self):
-        if self.executor.exit_event.is_set() or not self.task._enabled:
+        if self.executor.exit_event.is_set() or not self.owner._enabled:
             return "任务已停止"
+        if (
+            self.owner is not self.task
+            and getattr(self.owner, "_active_routine_task", None) is not self.task
+        ):
+            return "日常任务已切换"
         job = self.executor.current_job
         if job is not None and job.cancel_requested:
             return "任务已取消"
@@ -55,7 +64,11 @@ class NativeInput:
             and not (job is not None and job.ignore_pause)
         ):
             return "已暂停。为防止续跑时错位，本轮已结束"
-        if self.executor.interaction is not self.channel or not self.task.is_foreground():
+        if self.executor.interaction is not self.channel:
+            return "输入目标已改变，本轮已结束"
+        if self.cloud is not None:
+            return self.cloud.stop_reason()
+        if not self.task.is_foreground():
             return "游戏窗口失去焦点或输入目标改变，本轮已结束"
         return None
 
@@ -97,9 +110,15 @@ class NativeInput:
 
     def release_now(self):
         with self.lock:
+            if self.dragging:
+                try:
+                    self.channel.mouse_up()
+                    self.dragging = False
+                except Exception:
+                    self.reason = self.reason or "无法确认鼠标已释放"
             for key in tuple(self.keys):
                 try:
-                    if self.channel.send_key_up(key) is not False:
+                    if self.keyboard.send_key_up(key) is not False:
                         self.keys.discard(key)
                 except Exception:
                     continue
@@ -120,7 +139,7 @@ class NativeInput:
             self.check()
             if key not in self.keys:
                 self.keys.add(key)
-                if self.channel.send_key_down(key) is False:
+                if self.keyboard.send_key_down(key) is False:
                     self.stop(f"按键 {key} 发送失败")
                     raise Stopped(self.reason)
 
@@ -128,7 +147,7 @@ class NativeInput:
         key = self._name(key)
         with self.lock:
             if key in self.keys:
-                if self.channel.send_key_up(key) is False:
+                if self.keyboard.send_key_up(key) is False:
                     self.stop(f"按键 {key} 释放失败")
                     raise Stopped(self.reason)
                 self.keys.discard(key)
@@ -142,16 +161,49 @@ class NativeInput:
 
     async def move_relative(self, dx, dy):
         self.check()
-        if not self.channel.move_mouse_relative(int(dx), int(dy)):
+        if not self.keyboard.move_mouse_relative(int(dx), int(dy)):
             raise TaskError("overworld_v2_camera_stalled", "相对鼠标移动未送达")
+
+    async def drag_window(self, start, end):
+        """The game reads the foreground cursor as well as the client mouse messages."""
+        channel = self.channel
+        sync = getattr(channel, "_cursor_sync", None)
+        if not callable(getattr(sync, "set_cursor_pos", None)):
+            raise TaskError("drag_unavailable", "当前输入方式缺少端游光标同步接口，请更新 OK-NTE")
+
+        def move(x, y, held):
+            with self.lock:
+                self.check()
+                sync.set_cursor_pos(channel.capture.get_abs_cords(x, y))
+                channel.move(x, y, down_btn=int(held))
+
+        move(*start, False)
+        await asyncio.sleep(0.09)
+        try:
+            with self.lock:
+                self.check()
+                self.dragging = True
+                channel.mouse_down(*start)
+            await asyncio.sleep(0.09)
+            for i in range(1, 25):
+                x, y = (round(a + (b - a) * i / 24) for a, b in zip(start, end))
+                move(x, y, True)
+                await asyncio.sleep(0.021)
+            await asyncio.sleep(0.18)
+        finally:
+            with self.lock:
+                if self.dragging:
+                    channel.mouse_up()
+                    self.dragging = False
 
 
 class NativeGame:
     use_door_tiles = True
 
-    def __init__(self, task, options, run):
+    def __init__(self, task, options, run, *, owner=None, cloud=None):
         self.task, self.options, self.ctx = task, options, run
-        self.input = NativeInput(task)
+        self.cloud = cloud
+        self.input = NativeInput(task, owner=owner, cloud=cloud)
         self.current = None
         self.frame_id = 0
         self.width = self.height = 0
@@ -176,8 +228,10 @@ class NativeGame:
         if frame is None or frame.ndim != 3 or frame.shape[2] not in (3, 4):
             self.input.stop("游戏截图不可用")
             raise Stopped(self.input.reason)
+        if self.cloud:
+            frame = self.cloud.crop(frame)
         h, w = frame.shape[:2]
-        if w < 1920 or h < 1080 or abs(w / h - 16 / 9) > 0.005:
+        if not self.cloud and (w < 1920 or h < 1080 or abs(w / h - 16 / 9) > 0.005):
             raise TaskError("resolution", f"当前为 {w}×{h}，请用 16:9、1920×1080 或更高分辨率")
         if self.width and (w, h) != (self.width, self.height):
             self.input.stop("运行中分辨率发生变化")
@@ -260,19 +314,31 @@ class NativeGame:
         self.input.check()
         if not self.width or not 0 <= x <= 1 or not 0 <= y <= 1:
             raise TaskError("invalid_point", "点击位置超出游戏范围")
+        if self.cloud:
+            return self.cloud.point(x, y)
         return min(self.width - 1, round(x * self.width)), min(self.height - 1, round(y * self.height))
 
     async def tap(self, x, y, *, button="left", settle=0.8):
+        if self.cloud and button == "left":
+            self.input.channel.move(*self._point(x, y))
+            await asyncio.sleep(0.15)
         self.task.click(
-            *self._point(x, y), key=button, move=button == "left", move_back=False, down_time=0.052
+            *self._point(x, y),
+            key=button,
+            move=button == "left",
+            move_back=False,
+            down_time=0.08 if self.cloud else 0.052,
         )
         self.current = None
         await asyncio.sleep(settle)
 
     async def drag(self, start, end, *, settle=0.8):
-        self.task.swipe(
-            *self._point(*start), *self._point(*end), duration=0.45, after_sleep=0, settle_time=0.06
-        )
+        p1, p2 = self._point(*start), self._point(*end)
+        if self.cloud:
+            self.task.swipe(*p1, *p2, duration=0.48, after_sleep=0, settle_time=0.3)
+        else:
+            await self.input.drag_window(p1, p2)
+        self.input.check()
         self.current = None
         await asyncio.sleep(settle)
 
@@ -330,8 +396,13 @@ class NativeGame:
                 or await self.find(["废弃演训场", "电话亭"], PANEL, contains=True)
             )
 
-        await self.frame(fresh=True)
+        from .common.party import close_party, panel_state
+
+        frame = await self.frame(fresh=True)
         if await self.map_ready():
+            return
+        if panel_state(frame) is not None:
+            await close_party(self)
             return
         if await is_map_open():
             from .common.map_icons import cancel_pin_editor
