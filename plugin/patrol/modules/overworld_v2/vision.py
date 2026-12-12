@@ -601,6 +601,66 @@ def close_front_fender_side(pixels, car):
     return sides.pop() if len(sides) == 1 else None
 
 
+def _dim_lightbar(pixels, bbox):
+    """Red and blue lenses in the same dark housing between flashes."""
+    x, y, w, h = bbox
+    strip, _, _ = _crop_norm(pixels, (x + 0.10 * w, y - 0.09 * h, w * 0.80, h * 0.35))
+    hsv = cv2.cvtColor(strip, cv2.COLOR_BGR2HSV)
+    span = strip.shape[1]
+
+    def lenses(mask):
+        for c in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+            a, b, width, height = cv2.boundingRect(c)
+            if not (max(5, span * 0.02) <= width <= span * 0.10 and 3 <= height <= width <= 3 * height):
+                continue
+            if cv2.contourArea(c) < 0.50 * width * height:
+                continue
+            housing = hsv[max(0, b - height) : b + 2 * height, a : a + width, 2]
+            if np.median(housing) < 120:
+                yield a + width / 2, b + height / 2, height
+
+    blue = list(lenses(cv2.inRange(hsv, (110, 150, 46), (132, 255, 190))))
+    if not blue:
+        return False
+    red = cv2.inRange(hsv, (168, 135, 46), (179, 255, 190)) | cv2.inRange(hsv, (0, 135, 46), (8, 255, 190))
+    return any(
+        0.035 * span <= abs(bx - rx) <= 0.14 * span
+        and abs(by - ry) <= 0.55 * min(bh, rh)
+        and 0.5 <= bh / rh <= 2.0
+        for rx, ry, rh in lenses(red)
+        for bx, by, bh in blue
+    )
+
+
+def _flared_lightbar(patch):
+    """Two aligned white lamp cores surrounded by blue or magenta bloom."""
+    h, w = patch.shape[:2]
+    roof = patch[: round(h * 0.30)]
+    if w < 80 or len(roof) < 8:
+        return False
+    cores = cv2.inRange(roof, (180, 194, 180), (255, 255, 255))
+    cores[np.maximum(roof[:, :, 0], roof[:, :, 2]) < 241] = 0
+    lamps = []
+    for contour in cv2.findContours(cores, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, width, height = cv2.boundingRect(contour)
+        if not (max(6, w * 0.02) <= width <= w * 0.11 and 4 <= height <= h * 0.10):
+            continue
+        if not (1.05 <= width / height <= 2.6 and cv2.contourArea(contour) >= 0.52 * width * height):
+            continue
+        border = roof[max(0, y - height) : y + 2 * height, max(0, x - width) : x + 2 * width]
+        blue, green, _ = cv2.split(border)
+        glow = (blue > 215) & (cv2.subtract(blue, green) > 35)
+        if glow.mean() >= 0.12:
+            lamps.append((x + width / 2, y + height / 2, height))
+    return any(
+        0.09 * w <= abs(ax - bx) <= 0.38 * w
+        and abs(ay - by) <= 0.65 * min(ah, bh)
+        and 0.55 <= ah / bh <= 1.8
+        for index, (ax, ay, ah) in enumerate(lamps)
+        for bx, by, bh in lamps[:index]
+    )
+
+
 def detect_police_car_yolo(pixels: np.ndarray, *, candidates=None) -> PoliceCarDetection | None:
     for car in vehicle_candidates(pixels) if candidates is None else candidates:
         patch, _, _ = _crop_norm(pixels, car.bbox)
@@ -616,7 +676,13 @@ def detect_police_car_yolo(pixels: np.ndarray, *, candidates=None) -> PoliceCarD
         )
         white = ((hsv[:, :, 1] < 64) & (hsv[:, :, 2] > 140)).mean()
         dual = cv2.countNonZero(blue) >= 9 and cv2.countNonZero(red) >= 9
-        if (roof_bar and white >= 0.08) or (dual and white >= 0.04) or _grille_strobes(hsv):
+        if (
+            (roof_bar and white >= 0.08)
+            or (dual and white >= 0.04)
+            or _grille_strobes(hsv)
+            or _flared_lightbar(patch)
+            or _dim_lightbar(pixels, car.bbox)
+        ):
             return car
     return None
 
@@ -1077,14 +1143,9 @@ def find_cruiser(pixels, candidates=None, previous=()):
         x, y, w, h = candidate.bbox
         if x - 0.015 <= lights.center[0] <= x + w + 0.015 and y - 0.06 <= lights.center[1] <= y + h * 0.6:
             return candidate
-    # The officer's pink interaction row and blue uniform produced a small
-    # light-only box beside the real cruiser in round 25.
-    if lights.area_fraction < 0.025 and 0.60 <= lights.center[0] <= 0.76:
-        _, y, _, h = lights.bbox
-        top, bottom = max(454, round(y * 1080)), min(735, round((y + h) * 1080))
-        if top < bottom and interaction_bar_visible(pixels, (top, bottom)):
-            return None
-    return lights
+    # Foliage above the road and the officer's interaction row can both score
+    # 1.0 as lights. Never seed the body tracker with a colour patch alone.
+    return None
 
 
 def nearby_vehicle(pixels, previous, candidates=None):

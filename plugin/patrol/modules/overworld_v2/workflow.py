@@ -11,7 +11,7 @@ import numpy as np
 
 from ...combat.combat_capture import TILES
 from ...combat.combat_hud import red_health_bar
-from ...common.exit_dialog import ExitDialog
+from ...common.exit_dialog import ExitDialog, tutorial_card
 from ...common.party import (
     SLOT_Y,
     close_party,
@@ -101,6 +101,10 @@ from .vision import (
 POLICE_NO_CAR_SECONDS = 60.0
 POLICE_BODY_REFERENCE_SECONDS = 15.0
 POLICE_BOARDING_LIMIT_SECONDS = 120.0
+# A nominal 45° input can move the road by a small fraction of a screen on
+# Windows. Allow a longer sweep on low sensitivity, even without a cone fix.
+SWEEP_MIN_WIDTHS = 3.0
+SWEEP_MAX_TURNS = 30
 
 
 async def _log(game, msg: str) -> None:
@@ -483,7 +487,7 @@ async def _turn_camera(ctl, total_dx: float) -> None:
 
 
 async def _turn_camera_deg(game, delta_deg: float) -> None:
-    """Run the calibrated native mouse sweep using the active NTE window."""
+    """Send a nominal turn. Only the observed scene can confirm movement."""
     await _turn_camera(game.input, delta_deg * game.options.camera_scale)
 
 
@@ -804,6 +808,9 @@ async def _scan_road_sector(
     degrees = min(45, max(6, abs(degrees)))
     await _turn_camera_deg(game, side * degrees)
     await _log(game, f"镜头输入已发送，目标向{'右' if side > 0 else '左'} {degrees:.0f}°")
+    if cruiser is None and return_view is None and degrees == 45:
+        # Sample after the last mouse pulse has had time to reach the game.
+        await asyncio.sleep(0.12)
     # A guardrail or sign can hide the original landmarks halfway through a turn.
     previous = None
     local_motion = 0.0
@@ -1223,6 +1230,8 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
     flank_key = None
     rear_flank = None
     scan_count = 0
+    sweep_widths = 0.0
+    first_sweep = True
     road_step = None
     previous_video = None
     sector_samples = []
@@ -1715,14 +1724,23 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                     sector_samples.append(pixels)
                     await asyncio.sleep(0.12)
                     continue
+                if front_step == 4:
+                    if observed_at < front_watch_until:
+                        sector_samples = (sector_samples + [pixels])[-3:]
+                        await asyncio.sleep(0.15)
+                        continue
+                    # A stale scout sighting must not confine the rest of the
+                    # attempt to the forward sector or authorize a door press.
+                    scout_lock = body_reference = last_car = previous = None
+                    last_box = near_lock = lock_evidence = previous_door = clipped_side = None
+                    near_since = float("-inf")
+                    front_step = tracked_frames = close_steps = 0
+                    front_view = flank_key = None
+                    last_at_front = False
+                    first_walk = True
+                    decision["lost_front"] = True
+                    await _log(game, "正面和两侧复核未见警车，已清除旧车框，继续原地转向后方找车")
                 if scout_lock is not None or last_box is not None:
-                    if front_step == 4:
-                        if observed_at < front_watch_until:
-                            sector_samples = (sector_samples + [pixels])[-3:]
-                            await asyncio.sleep(0.15)
-                            continue
-                        stop_reason = "已回正并复核前方和两侧，仍未重新确认刚才的警车"
-                        break
                     if front_step == 0:
                         front_view = pixels
                         front_side = last_side if last_box else (-1 if scout_lock[0].center[0] < 0.5 else 1)
@@ -1744,29 +1762,33 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
                         await _log(game, "已回到正面，原地复核新车框和车门交互")
                     sector_samples.clear()
                     continue
-                if last_box is None:
+                if scan_count == 0:
                     last_side = patrol_indicator_side(pixels) or last_side
-                if scan_count >= 10:
+                elif scan_count >= SWEEP_MAX_TURNS or (
+                    scan_count >= 10 and sweep_widths >= SWEEP_MIN_WIDTHS
+                ):
                     last_side *= -1
                     scan_count = 0
+                    sweep_widths = 0.0
+                    first_sweep = False
                     await _log(game, "当前方向未见警车，换方向沿路查找")
                 decision.update(turn=last_side * 45, lost=misses)
                 # A camera-only turn clears the visual tracker but preserves proximity.
                 last_car = previous = None
-                after_turn = await _scan_road_sector(game, pixels, last_side, 45, check_health=check_health)
-                turned = reference(after_turn)
-                section = road_cross_section(turned)
-                key = _along_road_key(pixels, turned, section, (scan_count // 3) % 2)
-                road_step = (key, section[1]) if key else None
-                sector_samples = [turned]
-                if selected_drive_row(turned):
-                    next_frame = after_turn
-                    continue
-                if game.police_car_after_scan is not None:
-                    next_frame = after_turn
-                    continue
-                await asyncio.sleep(0.12)
+                next_frame = await _scan_road_sector(game, pixels, last_side, 45, check_health=check_health)
+                # Inspect this exact frame before another turn, including a car
+                # that was only visible briefly at the edge of the screen.
+                sector_samples.clear()
+                turned = reference(next_frame)
+                shift = scenery_shift(pixels, turned)
+                if shift is not None:
+                    sweep_widths += max(0.0, -last_side * shift)
                 scan_count += 1
+                decision.update(scan=scan_count, scenery_shift=shift, sweep_widths=round(sweep_widths, 3))
+                if not first_sweep:
+                    section = road_cross_section(turned)
+                    key = _along_road_key(pixels, turned, section, (scan_count // 3) % 2)
+                    road_step = (key, section[1]) if key else None
                 continue
             misses = 0
             front_step = 0
@@ -1774,6 +1796,8 @@ async def _approach_police_car(game, *, attempts=None, to_camp=False):
             road_step = None
             sector_samples.clear()
             scan_count = 0
+            sweep_widths = 0.0
+            first_sweep = True
             last_car, previous = car, pixels
             offset = car.center[0] - 0.5
             walk_after_scan = scanned_car is not None
@@ -2253,16 +2277,28 @@ async def stage_clear_wanted_via_tutorial(game, *, from_driver=False, from_wante
     else:
         await game.click_text("前往", F1_TUTORIAL_LIST_ROI, timeout=8, settle=1.5)
 
-    # Wait for tutorial trial to finish loading, then press Esc until the exit confirmation appears.
+    # On first visit an introduction card can block Escape throughout the trial.
     await asyncio.sleep(1.2)
     dialog = ExitDialog()
-    seen = False
-    for attempt in range(9):
-        if not seen and attempt % 3 == 0:
-            await game.press("Escape", settle=0.9)
-        seen = await dialog.observe(game) or seen
+    card_clicked = False
+    next_escape = 0
+    for attempt in range(18):
+        seen = await dialog.observe(game)
         if dialog.clicks:
             break
+        if not seen:
+            button = await tutorial_card(game)
+            if button is not None:
+                if not card_clicked:
+                    await _log(game, "已确认角色教学说明页，点击右下角「确定」后再退出教学")
+                    await game.tap(button.x, button.y, settle=0.8)
+                    card_clicked = True
+                    next_escape = attempt + 1
+                    continue
+            elif attempt >= next_escape:
+                await game.press("Escape", settle=0.9)
+                next_escape = attempt + 3
+                continue
         await asyncio.sleep(0.6)
     if not dialog.clicks:
         raise TaskError("tutorial_exit_missing", "未确认角色教学的退出弹窗")

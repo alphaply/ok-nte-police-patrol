@@ -17,6 +17,19 @@ INSTANCE = (
 MATCH = ("退出比赛", "离开比赛", "放弃比赛", "退出当前比赛")
 
 
+async def tutorial_card(game) -> TextHit | None:
+    """Inspect the same frame as the exit dialog, before sending Escape."""
+    labels = await game.texts((0.21, 0.61, 0.26, 0.09), fresh=False)
+    if not any(h.score >= 0.8 and normalized_text(h.text).startswith("角色教学") for h in labels):
+        return None
+    buttons = [
+        h
+        for h in await game.texts((0.74, 0.685, 0.18, 0.11), fresh=False)
+        if h.score >= 0.8 and normalized_text(h.text) in {"确定", "确认"}
+    ]
+    return buttons[0] if len(buttons) == 1 else None
+
+
 def exit_controls(hits, *, match=False) -> tuple[bool, TextHit | None]:
     headings = MATCH if match else INSTANCE
     labels = {"确定", "确认", "退出", "离开"} if match else {"确定", "确认", "退出"}

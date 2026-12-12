@@ -2,15 +2,15 @@
 
 适用于 Windows 版 [OK-NTE](https://github.com/BnanZ0/ok-nte) 的《异环》巡场插件。支持本机端游和 OK-NTE 内置云游戏。默认从废弃演训场南侧电话亭出发，完成取车、南门定位、营内 17 段巡场、中央停车和角色教学消星，每次启动运行一轮。
 
-**[下载 v0.2.0 安装包](https://github.com/alphaply/ok-nte-police-patrol/releases/download/v0.2.0/nte_police_patrol_v0.2.0.okscript)** · [发行页与校验文件](https://github.com/alphaply/ok-nte-police-patrol/releases/tag/v0.2.0) · [模型来源与许可](plugin/NOTICE.md)
+**[下载 v0.2.1 安装包](https://github.com/alphaply/ok-nte-police-patrol/releases/download/v0.2.1/nte_police_patrol_v0.2.1.okscript)** · [发行页与校验文件](https://github.com/alphaply/ok-nte-police-patrol/releases/tag/v0.2.1) · [模型来源与许可](plugin/NOTICE.md)
 
 ## 升级与安装
 
-已通过 GitHub 安装的用户，在「插件」找到「锄大地 v2 · 警车巡场」，点击「检查更新」。确认更新后完全退出并重新启动 OK-NTE，核对插件版本为 `0.2.0`。已有设置会保留。首次安装默认执行「完整巡场并消星」，如旧版曾保存其他阶段，仍会按原选择运行。
+已通过 GitHub 安装的用户，在「插件」找到「锄大地 v2 · 警车巡场」，点击「检查更新」。确认更新后完全退出并重新启动 OK-NTE，核对插件版本为 `0.2.1`。已有设置会保留。首次安装默认执行「完整巡场并消星」，如旧版曾保存其他阶段，仍会按原选择运行。
 
 任选一种方式即可。安装前请确认你信任插件源码和发布者。[ok-script 插件说明](https://ok-script.com/docs/plugins/)
 
-- **从本地安装**　打开 OK-NTE 的「插件 → 从 ZIP 添加」，直接选择 `nte_police_patrol_v0.2.0.okscript`。保留原扩展名，无需解压。GitHub 自动生成的 Source code 压缩包只供阅读源码。
+- **从本地安装**　打开 OK-NTE 的「插件 → 从 ZIP 添加」，直接选择 `nte_police_patrol_v0.2.1.okscript`。保留原扩展名，无需解压。GitHub 自动生成的 Source code 压缩包只供阅读源码。
 - **从 GitHub 安装**　在「插件 → 从 GitHub 添加」输入 `alphaply/ok-nte-police-patrol`，按界面提示安装。后续可以通过插件页检查更新。
 
 在一次性任务列表找到「锄大地 v2（警车版）」，点击设置。安装包已含模型和界面图，直接使用宿主的 OpenVINO、OpenCV 和 OCR。无需另装 Python、下载权重、启动云端服务或修改 OK-NTE 源码。
@@ -42,6 +42,8 @@
 
 随包的 YOLOv8n 先找车辆候选框。识别逻辑再结合警灯、车身、驾驶菜单和仪表判断是否接近警车、能否按 F 及是否已经坐上驾驶位。自检可在没有车辆的画面上通过。
 
+到路肩后先观察原视角。能看到警车时直接靠车，单独出现的红蓝光点不会触发靠车。丢失车框时会小幅扫视左右两侧并回正。复核后仍未找到，就在原地继续向后方搜索。默认灵敏度下每次大幅扫视的目标是 45°。画面横移较小时会多扫几次。连续 60 秒未确认警车、取车达到 120 秒或触发低血量保护时停止取车。
+
 ## 队伍与运行设置
 
 | 选项 | 初始值与使用方式 |
@@ -60,7 +62,8 @@
 
 - 地图搜索会先缩放和拖动地图，查找演训场道路，再连续核对电话亭图标。若拖图两次没有可见位移，检查 `phone_pan_start` 和 `phone_pan_stalled` 截图。也可手动传送至目标电话亭，不要移动，在「起点」选择「已在南侧电话亭，核对后出发」。
 - 退出编队时会先检查编队页和关闭按钮。仅在确认仍停留在编队页时重试，确认回到大世界后才继续。
-
+- 找车日志中的角度是输入目标。「路景横移」表示画面中地标移动的距离，单位是屏宽。画面没有可验证的变化时，插件会保留现场并停止转动。若持续小幅移动，先在「取车后消星」阶段测试灵敏度。
+- 消星时如遇角色教学说明页，插件会同时核对左下的角色教学标题和右下的确定按钮。退出教学后仍需回到大世界并核对零星。
 - 运行时会使用键鼠。插件在检测到任务取消、正常模式暂停、端游失去焦点、云游戏页面丢失或截图失效后松开自己按下的键，当前轮结束。**联网游戏仍会继续运行**，请立即检查通缉、车辆和拘留状态。手动停止后不会继续自动消星或缴费。
 - 正常运行会按阶段切队、切人、取消追踪、改变时间与天气，结束后不会自动恢复原设置。地图通过游戏地标定位，保留已有图钉。定位不确定时请查看失败截图。
 - 任务信息中的「本轮报告」指向 `%LOCALAPPDATA%\OK-NTE\PolicePatrol\<本轮时间>\`。将前面的目录粘贴到 Windows 资源管理器即可进入。
@@ -78,7 +81,7 @@ uv pip install -r ..\ok-nte\requirements.txt pytest pytest-asyncio ruff
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\ruff.exe check .
 .\.venv\Scripts\python.exe build.py
-.\.venv\Scripts\python.exe tools/check_host.py ..\ok-nte dist/nte_police_patrol_v0.2.0.okscript
+.\.venv\Scripts\python.exe tools/check_host.py ..\ok-nte dist/nte_police_patrol_v0.2.1.okscript
 ```
 
 `tools/check_host.py` 使用宿主的图片测试环境，在临时目录导入打包产物并运行自检。测试不会连接游戏。部分测试使用已有的游戏局部画面，流程测试用模拟阶段结果检查顺序、停止条件和回执。
